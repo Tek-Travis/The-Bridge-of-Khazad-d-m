@@ -7,12 +7,12 @@ export class CinemaAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private started = false;
   private soundtrack: HTMLAudioElement | null = null;
-  private readonly soundtrackUrl = '/assets/aistudio/aotr_balrogfight_f329b2a8.mp3';
+  private readonly soundtrackUrl = `${import.meta.env.BASE_URL}assets/aistudio/aotr_balrogfight_f329b2a8.mp3`;
   private readonly voiceUrls = {
-    gandalfShadow: '/assets/aistudio/guganda_attackbalrog01_bd79e21c.wav',
-    gandalfFire: '/assets/aistudio/guganda_attackbalrog02_8215978b.wav',
-    balrogDurin: '/assets/aistudio/mSpBalrog_DurinsBaneRoar_93e962ad.wav',
-    balrogRoar: '/assets/aistudio/mSpBalrog_NewRoar_cd8d4864.wav',
+    gandalfShadow: `${import.meta.env.BASE_URL}assets/aistudio/guganda_attackbalrog01_bd79e21c.wav`,
+    gandalfFire: `${import.meta.env.BASE_URL}assets/aistudio/guganda_attackbalrog02_8215978b.wav`,
+    balrogDurin: `${import.meta.env.BASE_URL}assets/aistudio/mSpBalrog_DurinsBaneRoar_93e962ad.wav`,
+    balrogRoar: `${import.meta.env.BASE_URL}assets/aistudio/mSpBalrog_NewRoar_cd8d4864.wav`,
   } as const;
   private clipBuffers = new Map<keyof typeof this.voiceUrls, AudioBuffer>();
   private loadingClips = false;

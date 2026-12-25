@@ -9,8 +9,8 @@ import {
   createVolumetricFireMaterial,
 } from './shaders';
 
-export const BALROG_MODEL_URL = '/assets/aistudio/balrog_764fbc02.txt';
-export const GANDALF_MODEL_URL = '/assets/aistudio/gandalf_9a1af872.txt';
+export const BALROG_MODEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/balrog_764fbc02.txt`;
+export const GANDALF_MODEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/gandalf_9a1af872.txt`;
 
 const _vTmp = new THREE.Vector3();
 
