@@ -1,0 +1,6 @@
+{
+  "name": "The Bridge of Khazad-dûm",
+  "description": "A cinema-grade 3D WebGL2 magical duel on the Bridge of Khazad-dûm built with Three.js, procedural PBR textures, volumetric GLSL shaders, HDR post-processing, Verlet whip physics, and synthesized Web Audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
