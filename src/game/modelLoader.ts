@@ -9,7 +9,7 @@ import {
   createVolumetricFireMaterial,
 } from './shaders';
 
-export const BALROG_MODEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/balrog_764fbc02.txt`;
+export const BALROG_MODEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/AOTR_Durins_Bane_Animated.glb`;
 export const GANDALF_MODEL_URL = `${import.meta.env.BASE_URL}assets/aistudio/gandalf_9a1af872.txt`;
 
 const _vTmp = new THREE.Vector3();
@@ -103,7 +103,12 @@ function buildSkinnedMeshFromStatic(
   return skinned;
 }
 
-async function parseGlbFromUrl(url: string): Promise<THREE.Group> {
+interface ParsedGlb {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
+
+async function parseGlbFromUrl(url: string): Promise<ParsedGlb> {
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`Failed to fetch model ${url} (${res.status})`);
@@ -114,7 +119,7 @@ async function parseGlbFromUrl(url: string): Promise<THREE.Group> {
     loader.parse(
       buffer,
       '',
-      (gltf) => resolve(gltf.scene),
+      (gltf) => resolve({ scene: gltf.scene, animations: gltf.animations || [] }),
       (err) => reject(err instanceof Error ? err : new Error(String(err))),
     );
   });
@@ -130,26 +135,24 @@ function tuneEmbeddedColorTexture(
   tex.needsUpdate = true;
 }
 
-function applyBalrogMagmaShader(
-  mat: THREE.MeshStandardMaterial,
-): {
+export interface BalrogMagmaUniforms {
   uTime: { value: number };
   uMagmaGlow: { value: number };
   uBlind: { value: number };
   uEnrage: { value: number };
-} {
-  const uniforms = {
-    uTime: { value: 0 },
-    uMagmaGlow: { value: 1.0 },
-    uBlind: { value: 0.0 },
-    uEnrage: { value: 0.0 },
-  };
+}
 
+function applyBalrogMagmaShader(
+  mat: THREE.MeshStandardMaterial,
+  sharedUniforms: BalrogMagmaUniforms,
+  isWing: boolean,
+): void {
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = uniforms.uTime;
-    shader.uniforms.uMagmaGlow = uniforms.uMagmaGlow;
-    shader.uniforms.uBlind = uniforms.uBlind;
-    shader.uniforms.uEnrage = uniforms.uEnrage;
+    shader.uniforms.uTime = sharedUniforms.uTime;
+    shader.uniforms.uMagmaGlow = sharedUniforms.uMagmaGlow;
+    shader.uniforms.uBlind = sharedUniforms.uBlind;
+    shader.uniforms.uEnrage = sharedUniforms.uEnrage;
+    shader.uniforms.uIsWing = { value: isWing ? 1.0 : 0.0 };
 
     shader.vertexShader =
       `varying vec3 vBalrogLocalPos;\n` + shader.vertexShader;
@@ -167,6 +170,7 @@ function applyBalrogMagmaShader(
       uniform float uMagmaGlow;
       uniform float uBlind;
       uniform float uEnrage;
+      uniform float uIsWing;
       varying vec3 vBalrogLocalPos;
 
       float bHash(vec3 p) {
@@ -202,63 +206,85 @@ function applyBalrogMagmaShader(
       '#include <emissivemap_fragment>',
       /* glsl */ `
       #include <emissivemap_fragment>
-      // Preserve embedded diffuse detail while igniting dark crevices and chest/back core
+      // Retuned for AOTR_Durins_Bane_Animated.glb (~70 raw units, +X forward, Z wingspan)
+      vec3 scaledPos = vBalrogLocalPos * 0.092;
       float albedoLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-      vec3 fPos = vBalrogLocalPos * vec3(1.15, 1.35, 1.15) + vec3(0.0, -uTime * 0.42, uTime * 0.15);
+      vec3 fPos = scaledPos * vec3(1.25, 1.35, 1.15) + vec3(0.0, -uTime * 0.48, uTime * 0.14);
       float n1 = bFbm(fPos * 1.45);
-      float n2 = bFbm(fPos * 2.85 + vec3(4.1, -uTime * 0.35, 1.9));
-      float crack = 1.0 - abs(n1 * 2.0 - 1.0);
-      crack = pow(clamp(crack, 0.0, 1.0), 3.6);
+      float n2 = bFbm(fPos * 2.95 + vec3(4.1, -uTime * 0.38, 1.9));
+      float crack = pow(clamp(1.0 - abs(n1 * 2.0 - 1.0), 0.0, 1.0), 3.4);
       float fineCrack = pow(clamp(1.0 - abs(n2 * 2.0 - 1.0), 0.0, 1.0), 4.2);
 
-      // Focus subtle molten embers inside dark crevices while keeping the imported texture clear and readable
-      float bodyMask = 1.0 - smoothstep(1.2, 4.2, abs(vBalrogLocalPos.x));
-      float wingEmber = smoothstep(2.8, 7.8, abs(vBalrogLocalPos.x)) * (0.08 + uEnrage * 0.16) * crack;
-      float crevice = smoothstep(0.42, 0.06, albedoLum);
-      float pulse = 0.88 + 0.12 * sin(uTime * (2.2 + uEnrage * 3.8) + vBalrogLocalPos.y * 1.4);
+      // Keep dark rocky armor/scales readable while igniting deep fissures & wing veins
+      float bodyMask = 1.0 - smoothstep(1.8, 5.2, abs(scaledPos.z));
+      float wingEmber = smoothstep(2.0, 8.5, abs(scaledPos.z)) * (0.14 + uEnrage * 0.24) * crack;
+      float crevice = smoothstep(0.46, 0.06, albedoLum);
+      float chestCore = smoothstep(1.2, 4.6, scaledPos.y) * (1.0 - smoothstep(5.4, 7.2, scaledPos.y)) * smoothstep(-1.2, 2.8, scaledPos.x);
+      float pulse = 0.86 + 0.14 * sin(uTime * (2.3 + uEnrage * 3.8) + scaledPos.y * 1.5);
 
-      float heat = (crack * 0.34 + fineCrack * 0.18) * (0.15 + crevice * 0.55) * bodyMask + wingEmber * 0.22;
-      heat *= uMagmaGlow * pulse * mix(1.0, 0.2, uBlind);
+      float rawHeat = mix(
+        (crack * 0.42 + fineCrack * 0.22) * (0.18 + crevice * 0.65) * (bodyMask + chestCore * 0.35),
+        wingEmber * 0.45 + crack * 0.14 * crevice,
+        uIsWing
+      );
+      float heat = rawHeat * uMagmaGlow * pulse * mix(1.0, 0.2, uBlind);
 
-      vec3 emberCol = mix(vec3(0.58, 0.11, 0.015), vec3(1.15, 0.38, 0.05), clamp(heat * 1.2, 0.0, 1.0));
-      totalEmissiveRadiance += emberCol * clamp(heat, 0.0, 0.42);
+      vec3 emberCol = mix(vec3(0.62, 0.11, 0.015), vec3(1.28, 0.42, 0.06), clamp(heat * 1.25, 0.0, 1.0));
+      totalEmissiveRadiance += emberCol * clamp(heat, 0.0, 0.56);
       `,
     );
   };
-  mat.customProgramCacheKey = () => 'balrog-magma-v1';
-  return uniforms;
+  mat.customProgramCacheKey = () => (isWing ? 'balrog-magma-v2-wing' : 'balrog-magma-v2-body');
+}
+
+export type BalrogClipName =
+  | 'mubalrog_idla'
+  | 'mubalrog_idlb'
+  | 'mubalrog_idlc'
+  | 'mubalrog_wlka'
+  | 'mubalrog_trna'
+  | 'mubalrog_trnb'
+  | 'mubalrog_jmp1'
+  | 'mubalrog_jmp2'
+  | 'mubalrog_flya'
+  | 'mubalrog_lnd1'
+  | 'mubalrog_lnd2'
+  | 'mubalrog_atka'
+  | 'mubalrog_atkb'
+  | 'mubalrog_wipa'
+  | 'mubalrog_wipx'
+  | 'mubalrog_fira'
+  | 'mubalrog_ignta'
+  | 'mubalrog_igntb'
+  | 'mubalrog_rora'
+  | 'mubalrog_rorb'
+  | 'mubalrog_rorc'
+  | 'mubalrog_hita'
+  | 'mubalrog_hitb'
+  | 'mubalrog_diea';
+
+export interface PlayClipOptions {
+  fade?: number;
+  loop?: boolean;
+  clamp?: boolean;
+  speed?: number;
+  forceRestart?: boolean;
 }
 
 export interface ImportedBalrogRig {
   root: THREE.Group;
   modelHolder: THREE.Group;
-  skeleton: THREE.Skeleton;
-  bones: {
-    hips: THREE.Bone;
-    spine: THREE.Bone;
-    chest: THREE.Bone;
-    head: THREE.Bone;
-    leftLeg: THREE.Bone;
-    rightLeg: THREE.Bone;
-    tail1: THREE.Bone;
-    tail2: THREE.Bone;
-    tail3: THREE.Bone;
-    leftArm: THREE.Bone;
-    leftHand: THREE.Bone;
-    rightArm: THREE.Bone;
-    rightHand: THREE.Bone;
-    leftWing: THREE.Bone;
-    leftWingTip: THREE.Bone;
-    rightWing: THREE.Bone;
-    rightWingTip: THREE.Bone;
-  };
-  restRotations: Map<string, THREE.Euler>;
-  magmaUniforms: {
-    uTime: { value: number };
-    uMagmaGlow: { value: number };
-    uBlind: { value: number };
-    uEnrage: { value: number };
-  };
+  mixer: THREE.AnimationMixer;
+  availableClips: BalrogClipName[];
+  currentClip: BalrogClipName;
+  playClip: (name: BalrogClipName, opts?: PlayClipOptions) => number;
+  updateMixer: (dt: number) => void;
+  getClipDuration: (name: BalrogClipName) => number;
+  getClipProgress: () => number;
+  isCurrentClipFinished: () => boolean;
+  setFlightHeight: (height: number) => void;
+  resetAnimation: () => void;
+  magmaUniforms: BalrogMagmaUniforms;
   mawLight: THREE.PointLight;
   fireLight: THREE.PointLight;
   whipLight: THREE.PointLight;
@@ -276,147 +302,39 @@ export async function loadImportedBalrog(
   isSoftwareGl: boolean,
   maxAniso: number,
 ): Promise<ImportedBalrogRig> {
-  const gltfScene = await parseGlbFromUrl(BALROG_MODEL_URL);
+  const { scene: gltfScene, animations } = await parseGlbFromUrl(BALROG_MODEL_URL);
 
   const root = new THREE.Group();
   const modelHolder = new THREE.Group();
-  const scale = 1.58;
-  modelHolder.scale.setScalar(scale);
-  modelHolder.position.y = 0.02 * scale; // Seat feet flush at Y = 0
   root.add(modelHolder);
+  modelHolder.add(gltfScene);
 
-  // Build articulated Balrog skeleton in raw GLB coordinate space (+Y up, +Z forward)
-  // Right-hand rule facing +Z: anatomical RIGHT is -X, anatomical LEFT is +X!
-  const rootBone = makeBone('root', null, 0, 0, 0);
-  const hips = makeBone('hips', rootBone, 0, 1.75, -0.35);
-
-  const leftLeg = makeBone('leftLeg', hips, 0.92, 1.55, -0.42);
-  const rightLeg = makeBone('rightLeg', hips, -0.92, 1.55, -0.42);
-
-  const tail1 = makeBone('tail1', hips, 0, 1.10, -1.65);
-  const tail2 = makeBone('tail2', tail1, 0, 0.48, -3.55);
-  const tail3 = makeBone('tail3', tail2, 0, 1.25, -5.65);
-
-  const spine = makeBone('spine', hips, 0, 2.35, 0.12);
-  const chest = makeBone('chest', spine, 0, 3.12, 0.58);
-  const head = makeBone('head', chest, 0, 3.55, 1.62);
-
-  // Anatomical LEFT arm (+X) holds the whip
-  const leftArm = makeBone('leftArm', chest, 1.05, 2.95, 1.05);
-  const leftHand = makeBone('leftHand', leftArm, 1.0, 0.78, 1.68);
-  // Anatomical RIGHT arm (-X) holds the constant blazing broadsword
-  const rightArm = makeBone('rightArm', chest, -1.05, 2.95, 1.05);
-  const rightHand = makeBone('rightHand', rightArm, -1.0, 0.78, 1.68);
-
-  const leftWing = makeBone('leftWing', chest, 1.35, 3.45, 0.25);
-  const leftWingTip = makeBone('leftWingTip', leftWing, 4.65, 3.85, 0.55);
-  const rightWing = makeBone('rightWing', chest, -1.35, 3.45, 0.25);
-  const rightWingTip = makeBone('rightWingTip', rightWing, -4.65, 3.85, 0.55);
-
-  const allBones: THREE.Bone[] = [
-    rootBone, // 0
-    hips, // 1
-    leftLeg, // 2
-    rightLeg, // 3
-    tail1, // 4
-    tail2, // 5
-    tail3, // 6
-    spine, // 7
-    chest, // 8
-    head, // 9
-    leftArm, // 10
-    leftHand, // 11
-    rightArm, // 12
-    rightHand, // 13
-    leftWing, // 14
-    leftWingTip, // 15
-    rightWing, // 16
-    rightWingTip, // 17
-  ];
-
-  rootBone.updateMatrixWorld(true);
-  const skeleton = new THREE.Skeleton(allBones);
-  modelHolder.add(rootBone);
-
-  const restRotations = new Map<string, THREE.Euler>();
-  for (const b of allBones) restRotations.set(b.name, b.rotation.clone());
-
-  // Weight function tuned to the exact inspected Balrog geometry bounds
-  const balrogWeights = (x: number, y: number, z: number): Array<[number, number]> => {
-    const absX = Math.abs(x);
-
-    // Huge sweeping wings (|X| > 1.75, Y > 2.35) — +X is anatomical LEFT, -X is anatomical RIGHT
-    if (absX > 1.55 && y > 2.25) {
-      const isAnatLeft = x >= 0;
-      const shoulderT = smoothstep(1.45, 2.55, absX);
-      const midT = smoothstep(3.6, 5.8, absX);
-      const innerBone = isAnatLeft ? 14 : 16;
-      const tipBone = isAnatLeft ? 15 : 17;
-      return [
-        [8, 1 - shoulderT],
-        [innerBone, shoulderT * (1 - midT)],
-        [tipBone, shoulderT * midT],
-      ];
+  // Measure body bounds in raw space (+X forward, +Y up, Z wingspan) before rotating/scaling
+  gltfScene.updateMatrixWorld(true);
+  const bodyBounds = new THREE.Box3();
+  const sourceMeshes: THREE.Mesh[] = [];
+  gltfScene.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      sourceMeshes.push(obj);
+      const name = obj.name || '';
+      if (name === 'BALROG' || name.startsWith('BALROG_')) {
+        bodyBounds.expandByObject(obj);
+      }
     }
+  });
+  if (bodyBounds.isEmpty()) {
+    bodyBounds.setFromObject(gltfScene);
+  }
+  const rawHeight = Math.max(1, bodyBounds.max.y - bodyBounds.min.y);
+  const scale = 8.2 / rawHeight;
+  const baseOffsetY = -bodyBounds.min.y * scale;
 
-    // Long trailing tail (Z < -1.25 and centered)
-    if (z < -1.15 && absX < 1.95 && y < 2.65) {
-      const t1 = smoothstep(-1.15, -2.05, z);
-      const t2 = smoothstep(-2.45, -4.15, z);
-      const t3 = smoothstep(-4.45, -6.1, z);
-      return [
-        [1, 1 - t1],
-        [4, t1 * (1 - t2)],
-        [5, t2 * (1 - t3)],
-        [6, t3],
-      ];
-    }
+  modelHolder.scale.setScalar(scale);
+  // Rotate -90 deg around Y so raw +X (head/chest/eyes facing) maps cleanly to world +Z (toward Gandalf)
+  modelHolder.rotation.y = -Math.PI / 2;
+  modelHolder.position.y = baseOffsetY;
 
-    // Head, horns & roaring maw (front upper center)
-    if (z > 1.4 && y > 2.75 && absX < 1.75) {
-      const hBlend = smoothstep(1.38, 1.92, z) * smoothstep(2.7, 3.25, y);
-      return [
-        [8, 1 - hBlend],
-        [9, hBlend],
-      ];
-    }
-
-    // Hanging front arms/claws (Y < 3.05, Z > 0.65) — +X is anatomical LEFT (whip), -X is anatomical RIGHT (broadsword)
-    if (z > 0.62 && y < 3.08 && absX > 0.45 && absX < 1.95) {
-      const isAnatLeft = x >= 0;
-      const armBone = isAnatLeft ? 10 : 12;
-      const handBone = isAnatLeft ? 11 : 13;
-      const armMask = smoothstep(0.62, 1.15, z) * (1 - smoothstep(2.75, 3.12, y));
-      const handT = smoothstep(1.85, 0.95, y);
-      return [
-        [8, 1 - armMask],
-        [armBone, armMask * (1 - handT)],
-        [handBone, armMask * handT],
-      ];
-    }
-
-    // Grounded muscular legs (Y < 1.88, Z <= 0.65) — +X is anatomical LEFT, -X is anatomical RIGHT
-    if (y < 1.95 && z <= 0.72) {
-      const legMask = 1 - smoothstep(1.25, 1.95, y);
-      const leftWeight = smoothstep(-0.22, 0.22, x);
-      return [
-        [1, 1 - legMask],
-        [2, legMask * leftWeight],
-        [3, legMask * (1 - leftWeight)],
-      ];
-    }
-
-    // Core spine/chest torso blend
-    const spineT = smoothstep(1.75, 2.45, y);
-    const chestT = smoothstep(2.45, 3.25, y + Math.max(0, z) * 0.25);
-    return [
-      [1, 1 - spineT],
-      [7, spineT * (1 - chestT)],
-      [8, spineT * chestT],
-    ];
-  };
-
-  let magmaUniforms = {
+  const magmaUniforms: BalrogMagmaUniforms = {
     uTime: { value: 0 },
     uMagmaGlow: { value: 1.0 },
     uBlind: { value: 0.0 },
@@ -426,45 +344,135 @@ export async function loadImportedBalrog(
   const ownedGeos: THREE.BufferGeometry[] = [];
   const ownedMats: THREE.Material[] = [];
   const ownedTex: THREE.Texture[] = [];
+  const fadeableStdMats: THREE.MeshStandardMaterial[] = [];
 
-  const sourceMeshes: THREE.Mesh[] = [];
-  gltfScene.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) sourceMeshes.push(obj);
-  });
+  let eyeMat: THREE.MeshStandardMaterial | null = null;
+  const builtinFireMats: THREE.MeshStandardMaterial[] = [];
 
   for (const src of sourceMeshes) {
-    const srcMat = (Array.isArray(src.material) ? src.material[0] : src.material) as THREE.MeshStandardMaterial;
-    const mat = new THREE.MeshStandardMaterial({
-      map: srcMat?.map || null,
-      normalMap: srcMat?.normalMap || null,
-      roughness: 0.76,
-      metalness: 0.16,
-      envMapIntensity: 0.85,
-      color: srcMat?.color ? srcMat.color.clone() : new THREE.Color(0xffffff),
-    });
-    if (mat.map) {
-      tuneEmbeddedColorTexture(mat.map, maxAniso);
-      ownedTex.push(mat.map);
-    }
-    magmaUniforms = applyBalrogMagmaShader(mat);
-    ownedMats.push(mat);
+    const meshName = src.name || '';
+    const parentName = src.parent?.name || '';
+    const combinedName = `${meshName} ${parentName}`.toUpperCase();
 
-    const skinned = buildSkinnedMeshFromStatic(
-      src,
-      gltfScene,
-      allBones,
-      skeleton,
-      mat,
-      balrogWeights,
-      src.name,
-    );
-    ownedGeos.push(skinned.geometry);
-    modelHolder.add(skinned);
+    // Hide the model's built-in sword & sword-fire meshes — user requested keeping the custom procedural flame sword
+    if (
+      meshName === 'SWORD' ||
+      meshName === 'SWORDFIRE' ||
+      parentName === 'SWORD' ||
+      parentName === 'SWORDFIRE' ||
+      /^SWORD(_|$|\.)/i.test(meshName)
+    ) {
+      src.visible = false;
+      continue;
+    }
+
+    const isEyeMesh = combinedName.includes('BALROGGLOWING');
+    const isBuiltinFire = combinedName.includes('BALROGFIRENORMA');
+    const isWingMesh = combinedName.includes('WINGS');
+
+    const srcMats = Array.isArray(src.material) ? src.material : [src.material];
+    const clonedMats = srcMats.map((rawMat) => {
+      const m = rawMat as THREE.MeshStandardMaterial;
+      const mat = new THREE.MeshStandardMaterial({
+        map: m?.map || null,
+        normalMap: m?.normalMap || null,
+        emissiveMap: m?.emissiveMap || null,
+        emissive: m?.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
+        emissiveIntensity: isEyeMesh ? 2.4 : isBuiltinFire ? 1.75 : 0.0,
+        roughness: isEyeMesh || isBuiltinFire ? 0.35 : isWingMesh ? 0.84 : 0.74,
+        metalness: isEyeMesh || isBuiltinFire ? 0.0 : isWingMesh ? 0.08 : 0.16,
+        envMapIntensity: 0.85,
+        color: m?.color ? m.color.clone() : new THREE.Color(0xffffff),
+        side: THREE.DoubleSide,
+        transparent: isEyeMesh || isBuiltinFire,
+        depthWrite: !(isEyeMesh || isBuiltinFire),
+        blending: isBuiltinFire ? THREE.AdditiveBlending : THREE.NormalBlending,
+        opacity: isBuiltinFire ? 0.68 : 1.0,
+      });
+
+      if (mat.map) {
+        tuneEmbeddedColorTexture(mat.map, maxAniso);
+        ownedTex.push(mat.map);
+      }
+      if (mat.emissiveMap) {
+        tuneEmbeddedColorTexture(mat.emissiveMap, maxAniso);
+        ownedTex.push(mat.emissiveMap);
+      }
+
+      if (isEyeMesh) {
+        mat.emissive.setHex(0xff9c38);
+        eyeMat = mat;
+      } else if (isBuiltinFire) {
+        mat.emissive.setHex(0xff6b1e);
+        builtinFireMats.push(mat);
+      } else {
+        applyBalrogMagmaShader(mat, magmaUniforms, isWingMesh);
+        fadeableStdMats.push(mat);
+      }
+
+      ownedMats.push(mat);
+      return mat;
+    });
+
+    src.material = Array.isArray(src.material) ? clonedMats : clonedMats[0];
+    src.castShadow = !isEyeMesh && !isBuiltinFire;
+    src.receiveShadow = !isEyeMesh && !isBuiltinFire;
+    src.frustumCulled = false;
   }
 
-  // Contact shadow beneath Balrog feet
-  const shadowTex = createSoftGlowTexture('rgba(0,0,0,0.78)', 'rgba(0,0,0,0)');
-  const shadowGeo = new THREE.PlaneGeometry(9.6, 8.2);
+  // Locate animated skeleton bones by exact name
+  const findBone = (name: string): THREE.Object3D | null => {
+    let found: THREE.Object3D | null = null;
+    gltfScene.traverse((obj) => {
+      if (!found && obj.name === name && obj.type === 'Bone') {
+        found = obj;
+      }
+    });
+    if (!found) {
+      found = gltfScene.getObjectByName(name) || null;
+    }
+    return found;
+  };
+
+  const swordBone = findBone('SWORD') || findBone('SWORDBONE');
+  const handL = findBone('BAT_HAND_L');
+  const handR = findBone('BAT_HAND_R');
+  const headBone = findBone('BAT_HEAD') || findBone('BAT_NECK') || gltfScene;
+  const screamBone = findBone('BALROGSCREAM');
+  const spineBone = findBone('BAT_SPINE_2') || findBone('BAT_SPINE_1') || findBone('BAT_PELVIS') || gltfScene;
+
+  // Deduplicate the 24 unique mubalrog_* animation clips (ignoring .001 duplicates)
+  const mixer = new THREE.AnimationMixer(gltfScene);
+  const actions = new Map<BalrogClipName, THREE.AnimationAction>();
+  const clipDurations = new Map<BalrogClipName, number>();
+  const availableClips: BalrogClipName[] = [];
+
+  for (const clip of animations) {
+    if (!clip.name || clip.name.endsWith('.001')) continue;
+    const baseName = clip.name.toLowerCase() as BalrogClipName;
+    if (actions.has(baseName)) continue;
+    const action = mixer.clipAction(clip);
+    actions.set(baseName, action);
+    clipDurations.set(baseName, clip.duration);
+    availableClips.push(baseName);
+  }
+
+  let currentClip: BalrogClipName = actions.has('mubalrog_idla')
+    ? 'mubalrog_idla'
+    : availableClips[0] || 'mubalrog_idla';
+  let currentAction: THREE.AnimationAction | null = actions.get(currentClip) || null;
+  let currentLoop = true;
+
+  if (currentAction) {
+    currentAction.reset();
+    currentAction.setLoop(THREE.LoopRepeat, Infinity);
+    currentAction.play();
+    mixer.update(0);
+  }
+
+  // Contact shadow grounded beneath the Balrog (shrinks/fades subtly during Winged Leap)
+  const shadowTex = createSoftGlowTexture('rgba(0,0,0,0.82)', 'rgba(0,0,0,0)');
+  const shadowGeo = new THREE.PlaneGeometry(10.5, 9.0);
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
     transparent: true,
@@ -473,29 +481,59 @@ export async function loadImportedBalrog(
   });
   const shadow = new THREE.Mesh(shadowGeo, shadowMat);
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.set(0, 0.04, -0.35);
+  shadow.position.set(0, 0.04, -0.3);
   root.add(shadow);
   ownedGeos.push(shadowGeo);
   ownedMats.push(shadowMat);
   ownedTex.push(shadowTex);
 
-  // Mouth anchor (front of head bone in raw model coordinates)
+  // Mouth anchor attached to animated BALROGSCREAM / BAT_HEAD bone
   const mouthAnchor = new THREE.Object3D();
-  mouthAnchor.position.set(0, -0.15, 0.92);
-  head.add(mouthAnchor);
+  if (screamBone) {
+    mouthAnchor.position.set(0, 0, 0);
+    screamBone.add(mouthAnchor);
+  } else {
+    mouthAnchor.position.set(6.5, -1.5, -4.5);
+    headBone.add(mouthAnchor);
+  }
 
-  // Whip anchor (Balrog's anatomical LEFT hand bone, +X)
+  // Whip anchor attached to whichever hand is opposite the animated SWORD bone
   const whipAnchor = new THREE.Object3D();
-  whipAnchor.position.set(0.05, -0.05, 0.15);
-  leftHand.add(whipAnchor);
+  gltfScene.updateMatrixWorld(true);
+  let whipHand: THREE.Object3D | null = handL;
+  if (handL && handR && swordBone) {
+    const pS = new THREE.Vector3();
+    const pL = new THREE.Vector3();
+    const pR = new THREE.Vector3();
+    swordBone.getWorldPosition(pS);
+    handL.getWorldPosition(pL);
+    handR.getWorldPosition(pR);
+    whipHand = pL.distanceToSquared(pS) >= pR.distanceToSquared(pS) ? handL : handR;
+  }
+  if (whipHand) {
+    whipAnchor.position.set(1.5, 0, 0);
+    whipHand.add(whipAnchor);
+  } else {
+    whipAnchor.position.set(1.2, 3.2, 1.5);
+    root.add(whipAnchor);
+  }
 
-  // Constant blazing broadsword matching the movie look (Balrog's anatomical RIGHT hand bone, -X)
+  // Custom procedural blazing broadsword mounted directly inside the animated SWORD bone
   const swordGroup = new THREE.Group();
-  swordGroup.scale.setScalar(1 / scale);
-  swordGroup.position.set(-0.08, 0.08, 0.18);
-  // Extend blade forward (+Z) and slightly downward from his fist
-  swordGroup.rotation.set(Math.PI * 0.60, 0, -0.08);
-  rightHand.add(swordGroup);
+  // Match original child [91] SWORD mesh transform (+90° around X) so blade extends along the animated sword arc
+  const swordMount = new THREE.Group();
+  swordMount.quaternion.set(Math.SQRT1_2, 0, 0, Math.SQRT1_2);
+  swordMount.add(swordGroup);
+  // Normalize back to world meters and scale slightly to match the animated Balrog's imposing greatsword length (~7.2m)
+  const swordScale = 1.48 / scale;
+  swordGroup.scale.setScalar(swordScale);
+  swordGroup.position.set(0, 0.35 / scale, 0);
+
+  if (swordBone) {
+    swordBone.add(swordMount);
+  } else {
+    modelHolder.add(swordMount);
+  }
 
   const hiltIronMat = new THREE.MeshStandardMaterial({
     color: 0x1e1918,
@@ -505,12 +543,13 @@ export async function loadImportedBalrog(
   const blazingSteelMat = new THREE.MeshStandardMaterial({
     color: 0x3b1810,
     emissive: new THREE.Color(0xff5212),
-    emissiveIntensity: 1.65,
-    roughness: 0.35,
+    emissiveIntensity: 1.75,
+    roughness: 0.32,
     metalness: 0.68,
   });
   const swordFlameMat = createFlameBladeMaterial();
   ownedMats.push(hiltIronMat, blazingSteelMat, swordFlameMat);
+  fadeableStdMats.push(hiltIronMat, blazingSteelMat);
 
   // Grip & spiked pommel
   const bGripGeo = new THREE.CylinderGeometry(0.085, 0.095, 0.92, 10);
@@ -533,7 +572,7 @@ export async function loadImportedBalrog(
   bSpikeR.position.set(-0.76, 0.24, 0);
   bSpikeR.rotation.z = 1.15;
 
-  // Heavy tapered movie-style greatsword blade (~4.5m long in world space)
+  // Heavy tapered movie-style greatsword blade
   const bBladeShape = new THREE.Shape();
   bBladeShape.moveTo(-0.30, 0);
   bBladeShape.lineTo(0.30, 0);
@@ -571,17 +610,21 @@ export async function loadImportedBalrog(
   swordGroup.add(bGrip, bPommel, bGuard, bSpikeL, bSpikeR, bBlade, bFlameA, bFlameB, bFlameC, swordLight);
   ownedGeos.push(bGripGeo, bPommelGeo, bGuardGeo, bGuardSpikeGeo, bBladeGeo, bFlameGeo);
 
-  // Subtle maw internal firelight on head
+  // Subtle maw internal firelight attached to mouthAnchor
   const mawLight = new THREE.PointLight(0xff7418, 4.2, 12, 1.8);
-  mawLight.position.set(0, -0.05, 0.9);
-  head.add(mawLight);
+  mawLight.position.set(0, 0, 0);
+  mouthAnchor.add(mawLight);
 
-  // Restrained curling dark-smoke/flame wisps along the back spine & shoulders (keeps model silhouette crisp!)
+  // Restrained volumetric flame/smoke wisps along the animated back/spine
   const fireMats: THREE.ShaderMaterial[] = [];
+  const spineFlameMount = new THREE.Group();
+  spineFlameMount.scale.setScalar(1 / scale);
+  spineBone.add(spineFlameMount);
+
   const flameConfigs: Array<[number, number, number, number, number, number]> = [
-    [0, 0.88, -0.82, 2.1, 2.6, 0],
-    [-0.95, 0.65, -0.52, 1.65, 2.0, -0.45],
-    [0.95, 0.65, -0.52, 1.65, 2.0, 0.45],
+    [-0.9, 1.2, 0.0, 2.1, 2.6, Math.PI * 0.5],
+    [-0.7, 0.85, -1.0, 1.65, 2.0, Math.PI * 0.35],
+    [-0.7, 0.85, 1.0, 1.65, 2.0, Math.PI * 0.65],
   ];
   for (const [fx, fy, fz, w, h, ry] of flameConfigs) {
     const fm = createVolumetricFireMaterial();
@@ -592,46 +635,94 @@ export async function loadImportedBalrog(
     const plane = new THREE.Mesh(fg, fm);
     plane.position.set(fx, fy, fz);
     plane.rotation.y = ry;
-    chest.add(plane);
+    spineFlameMount.add(plane);
   }
 
-  // Balanced warm firelight attached to chest (reveals Balrog details without washing out the texture)
+  // Balanced warm firelight attached to spine
   const fireLight = new THREE.PointLight(0xff6418, 28, 34, 1.55);
-  fireLight.position.set(0, 0.85, 0.9);
+  fireLight.position.set(1.2, 0.8, 0);
   if (!isSoftwareGl) {
     fireLight.castShadow = true;
     fireLight.shadow.mapSize.set(1024, 1024);
     fireLight.shadow.bias = -0.0015;
   }
-  chest.add(fireLight);
+  spineFlameMount.add(fireLight);
 
   const whipLight = new THREE.PointLight(0xff7b1f, 0, 18, 1.65);
   whipLight.position.set(0, 2, -6);
 
+  const playClip = (name: BalrogClipName, opts: PlayClipOptions = {}): number => {
+    const targetAction = actions.get(name) || actions.get('mubalrog_idla');
+    if (!targetAction) return 0;
+    const resolvedName = actions.has(name) ? name : 'mubalrog_idla';
+    const fade = opts.fade ?? 0.2;
+    const loop = opts.loop ?? false;
+    const clamp = opts.clamp ?? !loop;
+    const speed = opts.speed ?? 1.0;
+
+    if (currentAction === targetAction && !opts.forceRestart) {
+      targetAction.setEffectiveTimeScale(speed);
+      return clipDurations.get(resolvedName) ?? 1.0;
+    }
+
+    targetAction.enabled = true;
+    targetAction.setEffectiveTimeScale(speed);
+    targetAction.setEffectiveWeight(1.0);
+    targetAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+    targetAction.clampWhenFinished = clamp;
+    targetAction.reset();
+
+    if (currentAction && currentAction !== targetAction && fade > 0) {
+      currentAction.crossFadeTo(targetAction, fade, false);
+    }
+    targetAction.play();
+
+    currentAction = targetAction;
+    currentClip = resolvedName;
+    currentLoop = loop;
+    return clipDurations.get(resolvedName) ?? 1.0;
+  };
+
+  let currentFlightH = 0;
+
   return {
     root,
     modelHolder,
-    skeleton,
-    bones: {
-      hips,
-      spine,
-      chest,
-      head,
-      leftLeg,
-      rightLeg,
-      tail1,
-      tail2,
-      tail3,
-      leftArm,
-      leftHand,
-      rightArm,
-      rightHand,
-      leftWing,
-      leftWingTip,
-      rightWing,
-      rightWingTip,
+    mixer,
+    availableClips,
+    get currentClip() {
+      return currentClip;
     },
-    restRotations,
+    playClip,
+    updateMixer: (dt: number) => {
+      mixer.update(dt);
+    },
+    getClipDuration: (name: BalrogClipName) => clipDurations.get(name) ?? 1.0,
+    getClipProgress: () => {
+      if (!currentAction) return 0;
+      const dur = currentAction.getClip().duration || 1;
+      return THREE.MathUtils.clamp(currentAction.time / dur, 0, 1);
+    },
+    isCurrentClipFinished: () => {
+      if (!currentAction || currentLoop) return false;
+      const dur = currentAction.getClip().duration || 1;
+      return currentAction.time >= dur - 0.03;
+    },
+    setFlightHeight: (height: number) => {
+      currentFlightH = Math.max(0, height);
+      modelHolder.position.y = baseOffsetY + currentFlightH;
+      const s = THREE.MathUtils.clamp(1.0 - currentFlightH * 0.045, 0.45, 1.0);
+      shadow.scale.setScalar(s);
+    },
+    resetAnimation: () => {
+      currentFlightH = 0;
+      modelHolder.position.y = baseOffsetY;
+      shadow.scale.setScalar(1.0);
+      mixer.stopAllAction();
+      currentAction = null;
+      playClip('mubalrog_idla', { fade: 0, loop: true, forceRestart: true });
+      mixer.update(0);
+    },
     magmaUniforms,
     mawLight,
     fireLight,
@@ -646,17 +737,23 @@ export async function loadImportedBalrog(
       const a = THREE.MathUtils.clamp(alpha, 0, 1);
       const isFading = a < 0.995;
       root.visible = a > 0.01;
-      for (const m of ownedMats) {
-        if (m instanceof THREE.MeshStandardMaterial) {
-          if (m.transparent !== isFading) {
-            m.transparent = isFading;
-            m.needsUpdate = true;
-          }
-          m.opacity = a;
+      for (const m of fadeableStdMats) {
+        if (m.transparent !== isFading) {
+          m.transparent = isFading;
+          m.needsUpdate = true;
         }
+        m.opacity = a;
       }
-      blazingSteelMat.emissiveIntensity = 1.65 * a;
-      shadowMat.opacity = 0.72 * a;
+      if (eyeMat) {
+        eyeMat.opacity = a;
+        eyeMat.emissiveIntensity = 2.4 * a;
+      }
+      for (const bm of builtinFireMats) {
+        bm.opacity = 0.68 * a;
+        bm.emissiveIntensity = 1.75 * a;
+      }
+      blazingSteelMat.emissiveIntensity = 1.75 * a;
+      shadowMat.opacity = 0.72 * a * THREE.MathUtils.clamp(1.0 - currentFlightH * 0.06, 0.2, 1.0);
       swordGroup.visible = a > 0.04;
       if (isFading) {
         magmaUniforms.uMagmaGlow.value *= a;
@@ -672,7 +769,8 @@ export async function loadImportedBalrog(
       }
     },
     dispose: () => {
-      skeleton.dispose();
+      mixer.stopAllAction();
+      mixer.uncacheRoot(gltfScene);
       ownedGeos.forEach((g) => g.dispose());
       ownedMats.forEach((m) => m.dispose());
       ownedTex.forEach((t) => t.dispose());
@@ -724,7 +822,7 @@ export async function loadImportedGandalf(
   isSoftwareGl: boolean,
   maxAniso: number,
 ): Promise<ImportedGandalfRig> {
-  const gltfScene = await parseGlbFromUrl(GANDALF_MODEL_URL);
+  const { scene: gltfScene } = await parseGlbFromUrl(GANDALF_MODEL_URL);
 
   const root = new THREE.Group();
   const modelHolder = new THREE.Group();

@@ -1,0 +1,17 @@
+
+Animation Clip	In-Game State / Trigger	Notes for Your State Machine
+mubalrog_idla	DefaultModelConditionState	Primary standing combat/ready idle loop
+mubalrog_idlb / idlc	BORED / SELECTED	Secondary idle variations (looking around / flexing)
+mubalrog_wlka	MOVING	Standard ground walk cycle
+mubalrog_trna / trnb	TURN_LEFT / TURN_RIGHT	In-place pivot turns before walking
+mubalrog_jmp1 / jmp2	JUMP / TAKEOFF	Winged leap launch (Wings ability takeoff)
+mubalrog_flya	FLYING / MOVING + JUMP	Mid-air wing-flapping flight loop
+mubalrog_lnd1 / lnd2	LANDING	Ground impact recovery after flight
+mubalrog_atka / atkb	FIRING_OR_PREATTACK_A	Standard melee sword slash / heavy slam
+mubalrog_wipa	SPECIAL_WEAPON_ONE	Fire Whip windup and lash
+mubalrog_wipx	SPECIAL_WEAPON_ONE (alt)	Secondary Fire Whip / whip-crack variant
+mubalrog_fira	SPECIAL_WEAPON_TWO	Breathe Fire cone attack
+mubalrog_ignta / igntb	SPECIAL_WEAPON_THREE / EMOTION_TAUNTING	Ignite power-up / Shadow & Flame burst
+mubalrog_rora / rorb / rorc	SPECIAL_WEAPON_FOUR / LEVELED	Scream stun roar / summon roar
+mubalrog_hita / hitb	HIT_REACTION	Heavy stagger/flinch reactions
+mubalrog_diea	DYING	Death collapse animation

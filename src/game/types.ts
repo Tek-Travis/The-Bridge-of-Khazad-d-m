@@ -1,7 +1,16 @@
 export type GamePhase = 'title' | 'playing' | 'finale' | 'victory' | 'defeat';
 export type CameraMode = 'third' | 'first';
 export type BalrogStatus = 'calm' | 'blinded' | 'staggered' | 'enraged';
-export type BalrogAttackType = 'none' | 'whipHorizontal' | 'whipVertical' | 'flameBreath' | 'emberBarrage' | 'swordCleave';
+export type BalrogAttackType =
+  | 'none'
+  | 'whipHorizontal'
+  | 'whipVertical'
+  | 'flameBreath'
+  | 'emberBarrage'
+  | 'swordCleave'
+  | 'wingedLeap'
+  | 'ignite'
+  | 'roar';
 
 export interface CooldownMap {
   slash: number;

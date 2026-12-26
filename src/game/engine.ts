@@ -96,7 +96,6 @@ export class KhazadDumEngine {
   private balrog: ImportedBalrogRig | null = null;
   private modelsReady = false;
   private walkPhase = 0;
-  private balrogWalkPhase = 0;
   private embers!: { points: THREE.Points; material: THREE.ShaderMaterial };
 
   // Verlet flaming whip (dark charred idle, ignites only on windup/slash)
@@ -174,6 +173,19 @@ export class KhazadDumEngine {
   private balrogAttackDur = 1.2;
   private balrogLaneX = 0;
   private balrogTargetZ = -8.5;
+  private balrogIdleVariantTimer = 3.8;
+  private balrogJumpStage: 'none' | 'takeoff' | 'fly' | 'land' = 'none';
+  private balrogFlightHeight = 0;
+  private balrogLeapStart = new THREE.Vector3();
+  private balrogLeapTarget = new THREE.Vector3();
+  private balrogLeapFlyTime = 0;
+  private balrogLeapFlyDur = 1.05;
+  private balrogIgniteTimer = 0;
+  private balrogRoarHitDone = false;
+  private balrogTurnClip: 'none' | 'left' | 'right' = 'none';
+  private balrogLastHitClip: 'mubalrog_hita' | 'mubalrog_hitb' = 'mubalrog_hita';
+  private balrogDeathStarted = false;
+  private balrogAnimLocked = 0;
 
   private clock = new THREE.Clock();
   private elapsed = 0;
@@ -666,6 +678,7 @@ export class KhazadDumEngine {
       this.balrog.root.position.copy(this.balrogPos);
       this.balrog.root.rotation.set(0, 0, 0);
       this.balrog.setFade(1.0);
+      this.balrog.resetAnimation();
     }
     if (this.wizard) {
       this.wizard.setFade(1.0);
@@ -681,6 +694,15 @@ export class KhazadDumEngine {
     this.balrogAttack = 'none';
     this.balrogAttackStage = 'idle';
     this.balrogAttackTimer = 1.6;
+    this.balrogIdleVariantTimer = 4.0;
+    this.balrogJumpStage = 'none';
+    this.balrogFlightHeight = 0;
+    this.balrogLeapFlyTime = 0;
+    this.balrogIgniteTimer = 0;
+    this.balrogRoarHitDone = false;
+    this.balrogTurnClip = 'none';
+    this.balrogDeathStarted = false;
+    this.balrogAnimLocked = 0;
     this.breathActiveTimer = 0;
     this.whipActive = false;
     this.whipGlow = 0;
@@ -829,13 +851,17 @@ export class KhazadDumEngine {
     this.novaSphere.scale.setScalar(0.8);
     this.spawnRingWave(this.playerPos.x, this.playerPos.z, 0xfff8dc, 22, 0.9);
 
-    // Blind & interrupt the Balrog
+    // Blind & interrupt the Balrog with animated stagger flinch
     this.balrogStatus = 'blinded';
     this.balrogStatusTimer = 3.8;
     this.balrogAttackStage = 'recover';
+    this.balrogAttack = 'none';
+    this.balrogJumpStage = 'none';
+    this.balrogFlightHeight = 0;
     this.balrogAttackTimer = 1.8;
     this.whipActive = false;
     this.breathActiveTimer = 0;
+    this.triggerBalrogHitReaction();
     this.damageBalrog(55);
     this.triggerCallout('Return to the Shadow!', 2.2);
   }
@@ -882,9 +908,13 @@ export class KhazadDumEngine {
     this.balrogStatus = 'enraged';
     this.balrogStatusTimer = 5.5;
     this.balrogAttackStage = 'recover';
+    this.balrogAttack = 'none';
+    this.balrogJumpStage = 'none';
+    this.balrogFlightHeight = 0;
     this.balrogAttackTimer = 1.3;
     this.whipActive = false;
     this.breathActiveTimer = 0;
+    this.triggerBalrogHitReaction();
     this.damageBalrog(105);
     this.audio.playBalrogVoice('durin', true);
     this.triggerCallout('The Dark Fire Will Not Avail You!', 2.6);
@@ -905,8 +935,18 @@ export class KhazadDumEngine {
     this.spawnRingWave(this.balrogPos.x, this.balrogPos.z, 0xffe49a, 14, 0.95);
 
     const bonus = this.balrogStatus === 'blinded' || this.balrogStatus === 'staggered' ? 1.55 : 1.0;
+    this.triggerBalrogHitReaction();
     this.damageBalrog(Math.round(165 * bonus));
     this.triggerCallout(bonus > 1 ? 'Flame of Anor — Critical' : 'Flame of Anor', 2.0);
+  }
+
+  private triggerBalrogHitReaction(): void {
+    if (!this.balrog || this.phase !== 'playing' || this.balrogDeathStarted) return;
+    const clip = this.balrogLastHitClip === 'mubalrog_hita' ? 'mubalrog_hitb' : 'mubalrog_hita';
+    this.balrogLastHitClip = clip;
+    this.balrog.setFlightHeight(0);
+    const dur = this.balrog.playClip(clip, { fade: 0.14, loop: false, speed: 1.25, forceRestart: true });
+    this.balrogAnimLocked = Math.min(dur / 1.25, 1.35);
   }
 
   private damageBalrog(amount: number): void {
@@ -918,6 +958,17 @@ export class KhazadDumEngine {
     if (this.balrogPhase !== prevPhase && this.balrogHp > 0) {
       this.trauma = Math.max(this.trauma, 0.72);
       this.audio.playBalrogVoice('durin', true);
+      if (this.balrog && this.balrogJumpStage === 'none') {
+        const roarClips = ['mubalrog_rora', 'mubalrog_rorb', 'mubalrog_rorc'] as const;
+        const rClip = roarClips[(this.balrogPhase - 2) % roarClips.length];
+        const dur = this.balrog.playClip(rClip, { fade: 0.18, loop: false, speed: 1.15, forceRestart: true });
+        this.balrogAnimLocked = Math.min(dur / 1.15, 1.8);
+        this.balrogAttack = 'roar';
+        this.balrogAttackStage = 'active';
+        this.balrogAttackDur = this.balrogAnimLocked;
+        this.balrogAttackTimer = this.balrogAnimLocked;
+        this.balrogRoarHitDone = true;
+      }
       this.triggerCallout(`Phase ${this.balrogPhase} — The Shadow Rages`, 2.0);
     }
     if (this.balrogHp <= 0) {
@@ -945,8 +996,12 @@ export class KhazadDumEngine {
         this.balrogStatus = 'staggered';
         this.balrogStatusTimer = 3.2;
         this.balrogAttackStage = 'recover';
+        this.balrogAttack = 'none';
+        this.balrogJumpStage = 'none';
+        this.balrogFlightHeight = 0;
         this.balrogAttackTimer = 1.6;
         this.whipActive = false;
+        this.triggerBalrogHitReaction();
         this.audio.playParry();
         this.spawnRingWave(this.playerPos.x, this.playerPos.z, 0xf8e3a1, 10, 0.65);
         this.triggerCallout('Golden Parry', 1.4);
@@ -987,11 +1042,18 @@ export class KhazadDumEngine {
     this.phase = 'finale';
     this.finaleTarget = 'balrog';
     this.finaleTimer = 0;
-    this.timeScale = 0.42;
+    this.timeScale = 0.55;
     this.staffRaiseAnim = 0.85;
     this.staffBeamTimer = 0;
     this.whipActive = false;
     this.breathActiveTimer = 0;
+    this.balrogJumpStage = 'none';
+    this.balrogFlightHeight = 0;
+    if (this.balrog && !this.balrogDeathStarted) {
+      this.balrogDeathStarted = true;
+      this.balrog.setFlightHeight(0);
+      this.balrog.playClip('mubalrog_diea', { fade: 0.22, loop: false, clamp: true, speed: 1.0, forceRestart: true });
+    }
     this.audio.playBalrogVoice('roar', true);
     this.audio.playGandalfVoice('shadow', true);
     this.spawnRingWave(this.balrogPos.x, this.balrogPos.z, 0xd8ecff, 22, 1.4);
@@ -1120,84 +1182,220 @@ export class KhazadDumEngine {
   }
 
   private updateBalrogAI(dt: number): void {
-    const rageMul = this.balrogStatus === 'enraged' ? 1.42 : 1.0 + (this.balrogPhase - 1) * 0.1;
+    const rageMul =
+      (this.balrogStatus === 'enraged' ? 1.42 : 1.0 + (this.balrogPhase - 1) * 0.1) *
+      (this.balrogIgniteTimer > 0 ? 1.25 : 1.0);
+    if (this.balrogIgniteTimer > 0) this.balrogIgniteTimer = Math.max(0, this.balrogIgniteTimer - dt);
+    if (this.balrogAnimLocked > 0) this.balrogAnimLocked = Math.max(0, this.balrogAnimLocked - dt);
 
-    // Back off slightly while blinded or staggered
+    // Pause AI attacks while blinded or staggered
     if (this.balrogStatus === 'blinded' || this.balrogStatus === 'staggered') {
       this.balrogVelX = THREE.MathUtils.damp(this.balrogVelX, 0, 5, dt);
       this.balrogVelZ = THREE.MathUtils.damp(this.balrogVelZ, 0, 5, dt);
+      this.balrogFlightHeight = THREE.MathUtils.damp(this.balrogFlightHeight, 0, 7, dt);
       return;
     }
 
-    // Full passable bridge pursuit (no Z = 0 glass wall clamping!)
     const dx = this.playerPos.x - this.balrogPos.x;
     const dz = this.playerPos.z - this.balrogPos.z;
     const dist = Math.hypot(dx, dz) || 1;
-    const desiredRange = this.balrogAttack === 'flameBreath' ? 11.5 : 8.5;
     const nx = dx / dist;
     const nz = dz / dist;
 
-    const desiredX = this.playerPos.x * 0.68 + Math.sin(this.elapsed * 0.65 * rageMul) * 3.0;
-    const chaseZ = dist > desiredRange + 1.5 ? nz * 3.6 * rageMul : dist < desiredRange - 2.0 ? -nz * 2.2 : 0;
+    // Handle active Winged Leap sequence: jmp1/jmp2 -> flya -> lnd1/lnd2
+    if (this.balrogJumpStage !== 'none') {
+      this.balrogVelX = 0;
+      this.balrogVelZ = 0;
+      if (this.balrogJumpStage === 'takeoff') {
+        const p = this.balrog ? this.balrog.getClipProgress() : 1;
+        this.balrogFlightHeight = Math.sin(Math.min(1, p) * Math.PI * 0.5) * 4.5;
+        if (this.balrogAttackTimer <= 0) {
+          this.balrogJumpStage = 'fly';
+          this.balrogLeapStart.copy(this.balrogPos);
+          this.balrogLeapTarget.set(
+            THREE.MathUtils.clamp(this.playerPos.x * 0.85, -4.6, 4.6),
+            0,
+            THREE.MathUtils.clamp(this.playerPos.z - nz * 5.8, -23.5, 23.5),
+          );
+          this.balrogLeapFlyTime = 0;
+          this.balrogLeapFlyDur = Math.max(0.85, Math.min(1.45, dist / 14));
+          this.balrog?.playClip('mubalrog_flya', { fade: 0.16, loop: true, speed: 1.15 });
+          this.audio.playBalrogVoice('roar', false);
+        }
+      } else if (this.balrogJumpStage === 'fly') {
+        this.balrogLeapFlyTime += dt;
+        const t = Math.min(1, this.balrogLeapFlyTime / this.balrogLeapFlyDur);
+        this.balrogPos.lerpVectors(this.balrogLeapStart, this.balrogLeapTarget, t);
+        this.balrogFlightHeight = 4.5 + Math.sin(t * Math.PI) * 5.2;
+        if (t >= 1) {
+          this.balrogJumpStage = 'land';
+          this.balrogFlightHeight = 1.6;
+          const landClip = Math.random() < 0.5 ? 'mubalrog_lnd1' : 'mubalrog_lnd2';
+          const dur = this.balrog ? this.balrog.playClip(landClip, { fade: 0.12, loop: false, speed: 1.25, forceRestart: true }) : 0.7;
+          this.balrogAttackDur = Math.min(dur / 1.25, 1.2);
+          this.balrogAttackTimer = this.balrogAttackDur;
+          this.balrogAnimLocked = this.balrogAttackDur;
+          this.spawnRingWave(this.balrogPos.x, this.balrogPos.z, 0xff7b28, 16, 0.85);
+          this.spawnShieldSparks(this.balrogPos, 28);
+          this.trauma = Math.max(this.trauma, 0.72);
+          this.audio.playStaffSlam(true);
+          if (Math.hypot(this.playerPos.x - this.balrogPos.x, this.playerPos.z - this.balrogPos.z) < 8.2 && this.dodgeTimer <= 0) {
+            this.damagePlayer(28, 14, this.balrogPos);
+          }
+        }
+      } else if (this.balrogJumpStage === 'land') {
+        this.balrogFlightHeight = THREE.MathUtils.damp(this.balrogFlightHeight, 0, 12, dt);
+        if (this.balrogAttackTimer <= 0) {
+          this.balrogJumpStage = 'none';
+          this.balrogFlightHeight = 0;
+          this.balrogAttackStage = 'recover';
+          this.balrogAttackTimer = 0.85;
+        }
+      }
+      if (this.phase === 'playing') {
+        this.balrogAttackTimer -= dt;
+      }
+      return;
+    }
 
-    this.balrogVelX = THREE.MathUtils.damp(this.balrogVelX, (desiredX - this.balrogPos.x) * 1.25, 3.5, dt);
-    this.balrogVelZ = THREE.MathUtils.damp(this.balrogVelZ, chaseZ, 2.8, dt);
+    this.balrogFlightHeight = THREE.MathUtils.damp(this.balrogFlightHeight, 0, 10, dt);
 
-    this.balrogPos.x = THREE.MathUtils.clamp(this.balrogPos.x + this.balrogVelX * dt, -5.0, 5.0);
-    this.balrogPos.z = THREE.MathUtils.clamp(this.balrogPos.z + this.balrogVelZ * dt, -24.5, 24.5);
+    // Full passable bridge pursuit when idle/moving (hold ground during attack clips)
+    const canMove = this.balrogAttackStage === 'idle' && this.balrogAnimLocked <= 0;
+    if (canMove) {
+      const desiredRange = 8.8;
+      const desiredX = this.playerPos.x * 0.68 + Math.sin(this.elapsed * 0.65 * rageMul) * 3.0;
+      const chaseZ = dist > desiredRange + 1.5 ? nz * 4.2 * rageMul : dist < desiredRange - 2.0 ? -nz * 2.4 : 0;
+
+      this.balrogVelX = THREE.MathUtils.damp(this.balrogVelX, (desiredX - this.balrogPos.x) * 1.25, 3.8, dt);
+      this.balrogVelZ = THREE.MathUtils.damp(this.balrogVelZ, chaseZ, 3.0, dt);
+      this.balrogPos.x = THREE.MathUtils.clamp(this.balrogPos.x + this.balrogVelX * dt, -5.0, 5.0);
+      this.balrogPos.z = THREE.MathUtils.clamp(this.balrogPos.z + this.balrogVelZ * dt, -24.5, 24.5);
+    } else {
+      this.balrogVelX = THREE.MathUtils.damp(this.balrogVelX, 0, 6, dt);
+      this.balrogVelZ = THREE.MathUtils.damp(this.balrogVelZ, 0, 6, dt);
+    }
 
     if (this.phase !== 'playing') return;
 
     this.balrogAttackTimer -= dt * rageMul;
-    if (this.balrogAttackStage === 'idle' && this.balrogAttackTimer <= 0) {
+    if (this.balrogAttackStage === 'idle' && this.balrogAttackTimer <= 0 && this.balrogAnimLocked <= 0) {
       const roll = Math.random();
-      if (dist < 10.5 && roll < 0.45) {
+      if (dist > 14.5 && roll < 0.42) {
+        this.balrogAttack = 'wingedLeap';
+      } else if (dist < 10.5 && roll < 0.52) {
         this.balrogAttack = 'swordCleave';
+      } else if (roll < 0.24) {
+        this.balrogAttack = 'whipHorizontal';
+      } else if (roll < 0.40) {
+        this.balrogAttack = 'whipVertical';
+      } else if (roll < 0.58) {
+        this.balrogAttack = 'flameBreath';
+      } else if (roll < 0.72) {
+        this.balrogAttack = 'wingedLeap';
+      } else if (roll < 0.82 && this.balrogIgniteTimer <= 0) {
+        this.balrogAttack = 'ignite';
+      } else if (roll < 0.90) {
+        this.balrogAttack = 'roar';
       } else {
-        this.balrogAttack =
-          roll < 0.32
-            ? 'whipHorizontal'
-            : roll < 0.54
-              ? 'whipVertical'
-              : roll < 0.78
-                ? 'flameBreath'
-                : 'emberBarrage';
+        this.balrogAttack = 'emberBarrage';
       }
-      this.balrogAttackStage = 'windup';
-      this.balrogAttackDur =
-        this.balrogAttack === 'flameBreath'
-          ? 1.4
-          : this.balrogAttack === 'swordCleave'
-            ? 0.92
-            : 1.1;
-      this.balrogAttackTimer = this.balrogAttackDur;
+
       this.balrogLaneX = THREE.MathUtils.clamp(this.playerPos.x, -4.8, 4.8);
       this.whipAttackHitDone = false;
       this.swordAttackHitDone = false;
+      this.balrogRoarHitDone = false;
+
+      if (this.balrogAttack === 'wingedLeap') {
+        const jmpClip = Math.random() < 0.5 ? 'mubalrog_jmp1' : 'mubalrog_jmp2';
+        const dur = this.balrog ? this.balrog.playClip(jmpClip, { fade: 0.16, loop: false, speed: 1.25, forceRestart: true }) : 0.9;
+        this.balrogJumpStage = 'takeoff';
+        this.balrogAttackStage = 'active';
+        this.balrogAttackDur = Math.min(dur / 1.25, 1.15);
+        this.balrogAttackTimer = this.balrogAttackDur;
+        this.balrogAnimLocked = this.balrogAttackDur;
+        this.audio.playBalrogVoice('durin', false);
+        return;
+      }
+
+      if (this.balrogAttack === 'swordCleave') {
+        const atkClip = Math.random() < 0.5 ? 'mubalrog_atka' : 'mubalrog_atkb';
+        const dur = this.balrog ? this.balrog.playClip(atkClip, { fade: 0.16, loop: false, speed: 1.22, forceRestart: true }) : 1.8;
+        this.balrogAttackStage = 'active';
+        this.balrogAttackDur = dur / 1.22;
+        this.balrogAttackTimer = this.balrogAttackDur;
+        this.balrogAnimLocked = this.balrogAttackDur;
+        this.audio.playBalrogVoice('roar', false);
+        this.audio.playSwordSlash(false);
+        return;
+      }
+
+      if (this.balrogAttack === 'whipHorizontal' || this.balrogAttack === 'whipVertical') {
+        const wipClip = this.balrogAttack === 'whipHorizontal' ? 'mubalrog_wipa' : 'mubalrog_wipx';
+        const dur = this.balrog ? this.balrog.playClip(wipClip, { fade: 0.18, loop: false, speed: 1.25, forceRestart: true }) : 2.1;
+        this.balrogAttackStage = 'windup';
+        this.balrogAttackDur = Math.min(0.85, (dur / 1.25) * 0.38);
+        this.balrogAttackTimer = this.balrogAttackDur;
+        this.balrogAnimLocked = dur / 1.25;
+        return;
+      }
 
       if (this.balrogAttack === 'flameBreath') {
+        const dur = this.balrog ? this.balrog.playClip('mubalrog_fira', { fade: 0.2, loop: false, speed: 1.28, forceRestart: true }) : 3.2;
+        this.balrogAttackStage = 'windup';
+        this.balrogAttackDur = 0.72;
+        this.balrogAttackTimer = this.balrogAttackDur;
+        this.balrogAnimLocked = Math.min(dur / 1.28, 3.1);
         this.audio.playBalrogVoice('durin', false);
-      } else if (
-        this.balrogAttack === 'emberBarrage' ||
-        this.balrogAttack === 'whipVertical' ||
-        this.balrogAttack === 'swordCleave'
-      ) {
-        this.audio.playBalrogVoice('roar', false);
+        return;
       }
+
+      if (this.balrogAttack === 'ignite') {
+        const igntClip = Math.random() < 0.5 ? 'mubalrog_ignta' : 'mubalrog_igntb';
+        const dur = this.balrog ? this.balrog.playClip(igntClip, { fade: 0.18, loop: false, speed: 1.1, forceRestart: true }) : 1.5;
+        this.balrogAttackStage = 'active';
+        this.balrogAttackDur = dur / 1.1;
+        this.balrogAttackTimer = this.balrogAttackDur;
+        this.balrogAnimLocked = this.balrogAttackDur;
+        this.balrogIgniteTimer = 7.5;
+        this.balrogStatus = 'enraged';
+        this.balrogStatusTimer = 5.5;
+        this.spawnRingWave(this.balrogPos.x, this.balrogPos.z, 0xff5a18, 15, 0.9);
+        this.spawnShieldSparks(this.balrogPos, 32);
+        this.trauma = Math.max(this.trauma, 0.52);
+        this.audio.playBalrogVoice('durin', true);
+        return;
+      }
+
+      if (this.balrogAttack === 'roar') {
+        const roarClips = ['mubalrog_rora', 'mubalrog_rorb', 'mubalrog_rorc'] as const;
+        const rClip = roarClips[Math.floor(Math.random() * roarClips.length)];
+        const dur = this.balrog ? this.balrog.playClip(rClip, { fade: 0.18, loop: false, speed: 1.15, forceRestart: true }) : 2.1;
+        this.balrogAttackStage = 'active';
+        this.balrogAttackDur = Math.min(dur / 1.15, 2.4);
+        this.balrogAttackTimer = this.balrogAttackDur;
+        this.balrogAnimLocked = this.balrogAttackDur;
+        this.audio.playBalrogVoice('roar', true);
+        return;
+      }
+
+      // emberBarrage
+      const roarClip = Math.random() < 0.5 ? 'mubalrog_rorb' : 'mubalrog_rorc';
+      const dur = this.balrog ? this.balrog.playClip(roarClip, { fade: 0.18, loop: false, speed: 1.25, forceRestart: true }) : 1.6;
+      this.balrogAttackStage = 'windup';
+      this.balrogAttackDur = 0.75;
+      this.balrogAttackTimer = this.balrogAttackDur;
+      this.balrogAnimLocked = Math.min(dur / 1.25, 1.8);
+      this.audio.playBalrogVoice('roar', false);
     } else if (this.balrogAttackStage === 'windup') {
       if (this.balrogAttackTimer <= 0) {
         this.balrogAttackStage = 'active';
         if (this.balrogAttack === 'whipHorizontal' || this.balrogAttack === 'whipVertical') {
           this.whipActive = true;
-          this.balrogAttackDur = 0.9;
+          this.balrogAttackDur = 1.1;
           this.balrogAttackTimer = this.balrogAttackDur;
           this.audio.playWhipCrack(this.balrogPos.x / 7);
           this.trauma = Math.max(this.trauma, 0.36);
-        } else if (this.balrogAttack === 'swordCleave') {
-          this.balrogAttackDur = 0.55;
-          this.balrogAttackTimer = this.balrogAttackDur;
-          this.audio.playSwordSlash(false);
-          this.trauma = Math.max(this.trauma, 0.32);
         } else if (this.balrogAttack === 'flameBreath') {
           this.breathActiveTimer = 2.05;
           this.balrogAttackDur = 2.1;
@@ -1212,23 +1410,30 @@ export class KhazadDumEngine {
         }
       }
     } else if (this.balrogAttackStage === 'active') {
+      const p = 1 - Math.max(0, this.balrogAttackTimer / Math.max(0.01, this.balrogAttackDur));
       if (this.balrogAttack === 'swordCleave' && !this.swordAttackHitDone) {
-        const p = 1 - Math.max(0, this.balrogAttackTimer / this.balrogAttackDur);
-        if (p > 0.25 && p < 0.72 && dist < 9.6 && this.dodgeTimer <= 0) {
+        if (p > 0.32 && p < 0.72 && dist < 10.2 && this.dodgeTimer <= 0) {
           this.swordAttackHitDone = true;
           this.damagePlayer(26, 12, this.balrogPos);
+        }
+      } else if (this.balrogAttack === 'roar' && !this.balrogRoarHitDone && p > 0.38) {
+        this.balrogRoarHitDone = true;
+        this.spawnRingWave(this.balrogPos.x, this.balrogPos.z, 0xffaa44, 20, 0.95);
+        this.trauma = Math.max(this.trauma, 0.62);
+        if (dist < 14 && this.dodgeTimer <= 0) {
+          this.damagePlayer(10, 18, this.balrogPos);
         }
       }
       if (this.balrogAttackTimer <= 0) {
         this.whipActive = false;
         this.balrogAttackStage = 'recover';
-        this.balrogAttackTimer = 1.3;
+        this.balrogAttackTimer = 1.05;
         this.balrogTargetZ = this.playerPos.z;
       }
     } else if (this.balrogAttackStage === 'recover' && this.balrogAttackTimer <= 0) {
       this.balrogAttackStage = 'idle';
       this.balrogAttack = 'none';
-      this.balrogAttackTimer = 1.05;
+      this.balrogAttackTimer = 0.95;
     }
   }
 
@@ -1463,136 +1668,111 @@ export class KhazadDumEngine {
     const isBlinded = this.balrogStatus === 'blinded';
     const isEnraged = this.balrogStatus === 'enraged';
     const isBreathing = this.breathActiveTimer > 0;
-    const isWhipWindup =
-      this.balrogAttackStage === 'windup' &&
-      (this.balrogAttack === 'whipHorizontal' || this.balrogAttack === 'whipVertical');
     const flare = isEnraged ? 1.85 : isBlinded ? 0.35 : 1.0 + (this.balrogPhase - 1) * 0.22;
 
     // Smoothly face both combatants toward each other across the full bridge (shortest-angle wrap!)
     const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
     const toBalrogYaw = Math.atan2(-(this.balrogPos.x - this.playerPos.x), -(this.balrogPos.z - this.playerPos.z));
     const toPlayerYaw = Math.atan2(this.playerPos.x - this.balrogPos.x, this.playerPos.z - this.balrogPos.z);
+    const yawDelta = wrapAngle(toPlayerYaw - this.balrogYaw);
     this.playerYaw += wrapAngle(toBalrogYaw - this.playerYaw) * Math.min(1, rawDt * 7);
-    this.balrogYaw += wrapAngle(toPlayerYaw - this.balrogYaw) * Math.min(1, dt * 5);
+    if (!this.balrogDeathStarted) {
+      this.balrogYaw += yawDelta * Math.min(1, dt * 5);
+    }
 
     if (this.balrog) {
       this.balrog.root.position.copy(this.balrogPos);
       this.balrog.root.rotation.y = this.balrogYaw;
-      const b = this.balrog.bones;
+      this.balrog.setFlightHeight(this.balrogFlightHeight);
+
       const bSpeed = Math.hypot(this.balrogVelX, this.balrogVelZ);
-      this.balrogWalkPhase += dt * (1.2 + bSpeed * 1.45);
-      const paceAmt = THREE.MathUtils.clamp(bSpeed / 2.2, 0, 1);
-
-      // Hip weight shift & stomping stride (legs are beneath torso, tail trails behind -Z)
-      const hipBob = Math.abs(Math.sin(this.balrogWalkPhase)) * 0.08 * paceAmt + Math.sin(this.elapsed * 2.2) * 0.03;
-      b.hips.position.y = THREE.MathUtils.damp(b.hips.position.y, 1.75 + hipBob, 6, dt);
-      b.hips.rotation.y = THREE.MathUtils.damp(
-        b.hips.rotation.y,
-        THREE.MathUtils.clamp(this.balrogVelX * 0.05, -0.2, 0.2) + Math.sin(this.elapsed * 0.9) * 0.04,
-        5,
-        dt,
-      );
-      b.hips.rotation.z = THREE.MathUtils.damp(b.hips.rotation.z, -this.balrogVelX * 0.02, 5, dt);
-
-      // Grounded legs alternate heavy stride
-      const lStride = Math.sin(this.balrogWalkPhase) * 0.28 * paceAmt;
-      b.leftLeg.rotation.x = THREE.MathUtils.damp(b.leftLeg.rotation.x, lStride, 7, dt);
-      b.rightLeg.rotation.x = THREE.MathUtils.damp(b.rightLeg.rotation.x, -lStride, 7, dt);
-
-      // Breathing spine, hunched chest & roaring head
-      const targetSpineX = isBreathing ? 0.24 : isBlinded ? -0.18 : isEnraged ? 0.14 : 0.04 + breathPulse * 0.06;
-      const targetChestX = isBreathing ? 0.18 : isBlinded ? -0.14 : isWhipWindup ? -0.16 : 0.04 + breathPulse * 0.07;
-      const targetHeadX = isBreathing ? 0.22 : isBlinded ? -0.32 : isEnraged ? -0.16 : Math.sin(this.elapsed * 1.8) * 0.06;
-
-      b.spine.rotation.x = THREE.MathUtils.damp(b.spine.rotation.x, targetSpineX, 5, dt);
-      b.chest.rotation.x = THREE.MathUtils.damp(b.chest.rotation.x, targetChestX, 5, dt);
-      b.chest.rotation.y = THREE.MathUtils.damp(
-        b.chest.rotation.y,
-        isWhipWindup ? -0.24 : this.whipActive ? 0.22 : Math.sin(this.elapsed * 1.3) * 0.06,
-        6,
-        dt,
-      );
-      b.head.rotation.x = THREE.MathUtils.damp(b.head.rotation.x, targetHeadX, 6, dt);
-      b.head.rotation.y = THREE.MathUtils.damp(b.head.rotation.y, Math.sin(this.elapsed * 1.1) * 0.06, 5, dt);
-
-      // Articulated arms (anatomically verified!):
-      // LEFT arm (+X) holds the WHIP — winds up & cracks when attacking, shields face when blinded
-      // RIGHT arm (-X) holds the CONSTANT BLAZING BROADSWORD — ready stance & heavy sweeping cleaves
-      const isSwordWindup = this.balrogAttackStage === 'windup' && this.balrogAttack === 'swordCleave';
       const isSwordActive = this.balrogAttackStage === 'active' && this.balrogAttack === 'swordCleave';
+      const isIgnited = this.balrogIgniteTimer > 0 || this.balrogAttack === 'ignite';
 
-      const leftArmX = isBlinded
-        ? -0.92
-        : this.whipActive
-          ? -0.92
-          : isWhipWindup
-            ? -1.38
-            : isBreathing
-              ? -0.38
-              : -0.16 + Math.sin(this.elapsed * 2.0) * 0.1;
-      const leftArmZ = isBlinded ? -0.32 : this.whipActive ? -0.26 : isWhipWindup ? 0.34 : 0.1;
+      // Drive skeletal AnimationMixer locomotion & idle variations when not locked in combat/reaction/death clip
+      if (
+        !this.balrogDeathStarted &&
+        this.phase !== 'victory' &&
+        this.balrogJumpStage === 'none' &&
+        this.balrogAttackStage === 'idle' &&
+        this.balrogAnimLocked <= 0
+      ) {
+        if (Math.abs(yawDelta) > 0.36 && bSpeed < 1.2) {
+          const wantedTurn = yawDelta > 0 ? 'left' : 'right';
+          if (this.balrogTurnClip !== wantedTurn) {
+            this.balrogTurnClip = wantedTurn;
+            this.balrog.playClip(wantedTurn === 'left' ? 'mubalrog_trna' : 'mubalrog_trnb', {
+              fade: 0.2,
+              loop: true,
+              speed: 1.15,
+            });
+          }
+        } else if (bSpeed > 0.45) {
+          this.balrogTurnClip = 'none';
+          this.balrog.playClip('mubalrog_wlka', {
+            fade: 0.22,
+            loop: true,
+            speed: THREE.MathUtils.clamp(bSpeed / 2.6, 0.85, 1.55),
+          });
+        } else {
+          this.balrogTurnClip = 'none';
+          this.balrogIdleVariantTimer -= rawDt;
+          const cur = this.balrog.currentClip;
+          const inVariant = cur === 'mubalrog_idlb' || cur === 'mubalrog_idlc';
+          if (inVariant && !this.balrog.isCurrentClipFinished()) {
+            // Let idle variation finish playing
+          } else if (this.balrogIdleVariantTimer <= 0) {
+            const variant = Math.random() < 0.5 ? 'mubalrog_idlb' : 'mubalrog_idlc';
+            this.balrog.playClip(variant, { fade: 0.32, loop: false, clamp: false, speed: 1.0, forceRestart: true });
+            this.balrogIdleVariantTimer = 6.5 + Math.random() * 4.5;
+          } else {
+            this.balrog.playClip('mubalrog_idla', { fade: 0.28, loop: true, speed: 1.0 });
+          }
+        }
+      } else if (
+        !this.balrogDeathStarted &&
+        this.balrogJumpStage === 'none' &&
+        this.balrogAttackStage === 'recover' &&
+        this.balrogAnimLocked <= 0 &&
+        this.balrogStatus !== 'blinded' &&
+        this.balrogStatus !== 'staggered'
+      ) {
+        this.balrogTurnClip = 'none';
+        this.balrog.playClip('mubalrog_idla', { fade: 0.24, loop: true, speed: 1.0 });
+      }
 
-      const rightArmX = isBlinded
-        ? -0.45
-        : isSwordWindup
-          ? -1.42
-          : isSwordActive
-            ? -0.28
-            : isEnraged
-              ? -0.62
-              : -0.24 + Math.cos(this.elapsed * 1.9) * 0.08;
-      const rightArmZ = isSwordWindup ? -0.42 : isSwordActive ? 0.38 : -0.12;
+      // Advance skeletal AnimationMixer (use rawDt during death finale so collapse reads heroically)
+      this.balrog.updateMixer(this.balrogDeathStarted ? rawDt : dt);
 
-      b.leftArm.rotation.x = THREE.MathUtils.damp(b.leftArm.rotation.x, leftArmX, 7, dt);
-      b.leftArm.rotation.z = THREE.MathUtils.damp(b.leftArm.rotation.z, leftArmZ, 7, dt);
-      b.leftHand.rotation.x = THREE.MathUtils.damp(b.leftHand.rotation.x, this.whipActive ? -0.42 : isBlinded ? -0.45 : -0.16, 7, dt);
-      b.rightArm.rotation.x = THREE.MathUtils.damp(b.rightArm.rotation.x, rightArmX, 8, dt);
-      b.rightArm.rotation.z = THREE.MathUtils.damp(b.rightArm.rotation.z, rightArmZ, 8, dt);
-      b.rightHand.rotation.x = THREE.MathUtils.damp(b.rightHand.rotation.x, isSwordActive ? 0.26 : isSwordWindup ? -0.38 : -0.12, 8, dt);
-
-      // Keep Balrog's movie-style blazing broadsword constantly burning & flickering
+      // Keep Balrog's custom procedural blazing broadsword burning & flickering on SWORD bone
       this.balrog.swordFlameMat.uniforms.uTime.value = this.elapsed;
-      this.balrog.swordFlameMat.uniforms.uFlare.value = isBlinded ? 0.65 : isSwordActive || isEnraged ? 1.32 : 1.02;
+      this.balrog.swordFlameMat.uniforms.uFlare.value = isBlinded
+        ? 0.65
+        : isSwordActive || isEnraged || isIgnited
+          ? 1.42
+          : 1.08;
       this.balrog.swordLight.intensity =
-        (isBlinded ? 9 : isSwordActive || isEnraged ? 24 : 16) * (0.88 + Math.sin(this.elapsed * 21) * 0.12);
+        (isBlinded ? 9 : isSwordActive || isEnraged || isIgnited ? 28 : 17) *
+        (0.88 + Math.sin(this.elapsed * 21) * 0.12);
 
-      // Two-segment leathery bat-wing beat with phase lag at wing tips
-      const wingFreq = isEnraged || isBreathing ? 4.2 : this.phase === 'finale' ? 7.5 : 1.7;
-      const wingAmp = isBlinded ? 0.09 : isEnraged ? 0.28 : 0.18;
-      const wWave = Math.sin(this.elapsed * wingFreq);
-      const wTipLag = Math.sin(this.elapsed * wingFreq - 0.85);
-      const wingBaseLift = isBlinded ? -0.18 : isEnraged ? 0.16 : 0.04;
-
-      b.leftWing.rotation.z = wingBaseLift + wWave * wingAmp;
-      b.rightWing.rotation.z = -(wingBaseLift + wWave * wingAmp);
-      b.leftWing.rotation.y = -0.06 - wWave * 0.08;
-      b.rightWing.rotation.y = 0.06 + wWave * 0.08;
-      b.leftWingTip.rotation.z = wTipLag * wingAmp * 0.82;
-      b.rightWingTip.rotation.z = -wTipLag * wingAmp * 0.82;
-
-      // Multi-segment trailing tail serpentine sway
-      const tailFreq = isEnraged ? 3.8 : 1.85;
-      b.tail1.rotation.y = Math.sin(this.elapsed * tailFreq) * 0.16;
-      b.tail2.rotation.y = Math.sin(this.elapsed * tailFreq - 0.9) * 0.22;
-      b.tail3.rotation.y = Math.sin(this.elapsed * tailFreq - 1.8) * 0.28;
-      b.tail1.rotation.x = 0.05 + Math.cos(this.elapsed * tailFreq * 0.7) * 0.05;
-      b.tail2.rotation.x = 0.08 + Math.cos(this.elapsed * tailFreq * 0.7 - 0.8) * 0.08;
-
-      // Restrained Balrog magma cracks shader, flame wisps & point lights
+      // Tuned Balrog magma cracks shader, flame wisps & point lights
       this.balrog.magmaUniforms.uTime.value = this.elapsed;
-      this.balrog.magmaUniforms.uMagmaGlow.value = (isEnraged ? 0.82 : isBlinded ? 0.22 : 0.42) + breathPulse * 0.1;
+      this.balrog.magmaUniforms.uMagmaGlow.value =
+        (isIgnited ? 1.15 : isEnraged ? 0.88 : isBlinded ? 0.24 : 0.48) + breathPulse * 0.12;
       this.balrog.magmaUniforms.uBlind.value = isBlinded ? 1 : 0;
-      this.balrog.magmaUniforms.uEnrage.value = isEnraged ? 1 : 0;
+      this.balrog.magmaUniforms.uEnrage.value = isEnraged || isIgnited ? 1 : 0;
 
-      this.balrog.fireLight.intensity = (isBlinded ? 14 : isEnraged ? 48 : 28) * (0.9 + Math.sin(this.elapsed * 23) * 0.1);
-      this.balrog.mawLight.intensity = (isBreathing ? 14 : isEnraged ? 8 : 4.2) * (0.88 + Math.sin(this.elapsed * 19) * 0.12);
+      this.balrog.fireLight.intensity =
+        (isBlinded ? 14 : isIgnited ? 58 : isEnraged ? 48 : 30) * (0.9 + Math.sin(this.elapsed * 23) * 0.1);
+      this.balrog.mawLight.intensity =
+        (isBreathing ? 16 : isIgnited ? 11 : isEnraged ? 8 : 4.6) * (0.88 + Math.sin(this.elapsed * 19) * 0.12);
       this.balrog.fireMats.forEach((fm) => {
         fm.uniforms.uTime.value = this.elapsed;
-        fm.uniforms.uFlare.value = flare * 0.65;
+        fm.uniforms.uFlare.value = flare * (isIgnited ? 0.92 : 0.65);
         fm.uniforms.uDim.value = isBlinded ? 0.9 : 0.15;
       });
 
-      // Update Verlet whip anchored directly to the Balrog's anatomical LEFT-hand bone
+      // Update Verlet whip anchored directly to the Balrog's free hand bone
       this.balrog.whipAnchor.getWorldPosition(_v1);
       this.updateVerletWhip(dt, _v1);
     }

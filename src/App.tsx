@@ -126,15 +126,23 @@ export default function App() {
       ? 'Blinded'
       : hud.balrogStatus === 'staggered'
         ? 'Staggered'
-        : hud.balrogStatus === 'enraged'
-          ? 'Enraged'
-          : hud.balrogAttack === 'flameBreath'
-            ? 'Flame Breath'
-            : hud.balrogAttack === 'swordCleave'
-              ? 'Blazing Cleave'
-              : hud.balrogAttack === 'emberBarrage'
-                ? 'Slag Barrage'
-                : '';
+        : hud.balrogAttack === 'wingedLeap'
+          ? 'Winged Leap'
+          : hud.balrogAttack === 'ignite'
+            ? 'Shadow & Flame'
+            : hud.balrogAttack === 'roar'
+              ? 'Dread Roar'
+              : hud.balrogAttack === 'flameBreath'
+                ? 'Flame Breath'
+                : hud.balrogAttack === 'swordCleave'
+                  ? 'Blazing Cleave'
+                  : hud.balrogAttack === 'whipHorizontal' || hud.balrogAttack === 'whipVertical'
+                    ? 'Whip Lash'
+                    : hud.balrogAttack === 'emberBarrage'
+                      ? 'Slag Barrage'
+                      : hud.balrogStatus === 'enraged'
+                        ? 'Enraged'
+                        : '';
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#05070c] text-slate-100">
